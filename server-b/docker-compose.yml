@@ -1,0 +1,122 @@
+version: "3.9"
+
+services:
+  # ========== PostgreSQL 数据库 ==========
+  postgres:
+    image: postgres:15-alpine
+    container_name: stock-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-stock_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-stock_pass_2024}
+      POSTGRES_DB: ${POSTGRES_DB:-stock_analysis}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./backend/app/db/init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-stock_user} -d ${POSTGRES_DB:-stock_analysis}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # ========== Redis 缓存/队列 ==========
+  redis:
+    image: redis:7-alpine
+    container_name: stock-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # ========== Mock Hermes 服务（本地测试用） ==========
+  mock-hermes:
+    build:
+      context: ../mock-hermes
+      dockerfile: Dockerfile
+    container_name: mock-hermes
+    restart: unless-stopped
+    ports:
+      - "8642:8642"
+    environment:
+      API_SERVER_KEY: ${HERMES_API_KEY:-hermes-secret-key-change-me}
+      PORT: "8642"
+
+  # ========== FastAPI 后端 ==========
+  backend:
+    build:
+      context: ./backend
+      dockerfile: ../docker/Dockerfile.backend
+    container_name: stock-backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-stock_user}:${POSTGRES_PASSWORD:-stock_pass_2024}@postgres:5432/${POSTGRES_DB:-stock_analysis}
+      REDIS_URL: redis://redis:6379/0
+      HERMES_API_URL: http://mock-hermes:8642/v1/chat/completions
+      HERMES_API_KEY: ${HERMES_API_KEY:-hermes-secret-key-change-me}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-jwt-secret-change-in-production}
+      JWT_ALGORITHM: HS256
+      JWT_EXPIRE_MINUTES: "1440"
+      APP_ENV: development
+      DEBUG: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+
+  # ========== 单线程调度器 ==========
+  scheduler:
+    build:
+      context: ./backend
+      dockerfile: ../docker/Dockerfile.backend
+    container_name: stock-scheduler
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-stock_user}:${POSTGRES_PASSWORD:-stock_pass_2024}@postgres:5432/${POSTGRES_DB:-stock_analysis}
+      REDIS_URL: redis://redis:6379/0
+      HERMES_API_URL: http://mock-hermes:8642/v1/chat/completions
+      HERMES_API_KEY: ${HERMES_API_KEY:-hermes-secret-key-change-me}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-jwt-secret-change-in-production}
+      APP_ENV: development
+      DEBUG: "true"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: python -m app.scheduler.worker
+
+  # ========== React 前端（开发模式） ==========
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../docker/Dockerfile.frontend
+    container_name: stock-frontend
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      VITE_API_BASE_URL: http://localhost:8000/api/v1
+    depends_on:
+      - backend
+    volumes:
+      - ./frontend/src:/app/src
+    command: npm run dev -- --host 0.0.0.0
+
+volumes:
+  postgres_data:
+  redis_data:

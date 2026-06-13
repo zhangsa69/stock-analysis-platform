@@ -1,0 +1,15 @@
+[Unit]
+Description=Hermes Gateway Service
+After=network.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/hermes
+ExecStart=/usr/local/bin/hermes gateway
+Restart=always
+RestartSec=10
+EnvironmentFile=/home/ubuntu/hermes/.env
+
+[Install]
+WantedBy=multi-user.target
